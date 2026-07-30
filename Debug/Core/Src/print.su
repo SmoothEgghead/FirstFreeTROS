@@ -1,0 +1,2 @@
+../Core/Src/print.c:16:6:print_init	8	static
+../Core/Src/print.c:20:6:safe_printf	16	static

@@ -19,7 +19,6 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "cmsis_os.h"
-//#include "stm32l476xx.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -29,6 +28,7 @@
 #include "semphr.h"     // semaphores + mutexes
 #include "timers.h"     // software timers
 #include <stdio.h>
+#include "print.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -43,18 +43,17 @@
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
-
 /* USER CODE BEGIN PM */
 
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-
 ADC_HandleTypeDef hadc1;
 DMA_HandleTypeDef hdma_adc1;
+
+TIM_HandleTypeDef htim2;
+
 UART_HandleTypeDef huart2;
-SemaphoreHandle_t adcSem;
-uint16_t adcBuf[1];
 
 /* Definitions for defaultTask */
 osThreadId_t defaultTaskHandle;
@@ -64,7 +63,8 @@ const osThreadAttr_t defaultTask_attributes = {
   .priority = (osPriority_t) osPriorityNormal,
 };
 /* USER CODE BEGIN PV */
-
+SemaphoreHandle_t adcSem;
+uint32_t adcBuf[1];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -73,11 +73,13 @@ static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_ADC1_Init(void);
+static void MX_TIM2_Init(void);
 void StartDefaultTask(void *argument);
 
 /* USER CODE BEGIN PFP */
 void ProducerTask(void *argument);
 void ConsumerTask(void *argument);
+void BreatheTask(void *argument);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -102,7 +104,7 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
-
+  print_init();
   /* USER CODE END Init */
 
   /* Configure the system clock */
@@ -117,6 +119,7 @@ int main(void)
   MX_DMA_Init();
   MX_USART2_UART_Init();
   MX_ADC1_Init();
+  MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
   setvbuf(stdout, NULL, _IONBF, 0);
   /* USER CODE END 2 */
@@ -131,6 +134,7 @@ int main(void)
   /* USER CODE BEGIN RTOS_SEMAPHORES */
   /* add semaphores, ... */
   adcSem = xSemaphoreCreateBinary();
+
   /* USER CODE END RTOS_SEMAPHORES */
 
   /* USER CODE BEGIN RTOS_TIMERS */
@@ -162,17 +166,18 @@ int main(void)
 		  NULL,
 		  1,
 		  NULL);
+
+  xTaskCreate(BreatheTask,
+		  "Breathe",
+		  256,
+		  NULL,
+		  2,
+		  NULL);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
   /* add events, ... */
   /* USER CODE END RTOS_EVENTS */
-
-  /* Initialize leds */
-  BSP_LED_Init(LED_GREEN);
-
-  /* Initialize USER push-button, will be used to trigger an interrupt each time it's pressed.*/
-  BSP_PB_Init(BUTTON_USER, BUTTON_MODE_EXTI);
 
   /* Start scheduler */
   osKernelStart();
@@ -308,6 +313,55 @@ static void MX_ADC1_Init(void)
 }
 
 /**
+  * @brief TIM2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM2_Init(void)
+{
+
+  /* USER CODE BEGIN TIM2_Init 0 */
+
+  /* USER CODE END TIM2_Init 0 */
+
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+
+  /* USER CODE BEGIN TIM2_Init 1 */
+
+  /* USER CODE END TIM2_Init 1 */
+  htim2.Instance = TIM2;
+  htim2.Init.Prescaler = 79;
+  htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim2.Init.Period = 999;
+  htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_PWM_Init(&htim2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim2, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  if (HAL_TIM_PWM_ConfigChannel(&htim2, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM2_Init 2 */
+
+  /* USER CODE END TIM2_Init 2 */
+  HAL_TIM_MspPostInit(&htim2);
+
+}
+
+/**
   * @brief USART2 Initialization Function
   * @param None
   * @retval None
@@ -388,7 +442,7 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc){
 	portYIELD_FROM_ISR(hpw);
 }
 
-void ProducerTask(void *argument) {
+void ProducerTask(void *argument){
 	for(;;) {
 		HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adcBuf, 1);
 
@@ -398,7 +452,7 @@ void ProducerTask(void *argument) {
 			xQueueSend(sampleQueue, &temp, 0);
 		}
 
-		HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
+		//HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
 		vTaskDelay(pdMS_TO_TICKS(500));
 	}
 }
@@ -408,15 +462,35 @@ int __io_putchar(char ch){
 	return ch;
 }
 
-void ConsumerTask(void *argument) {
+void ConsumerTask(void *argument){
 	int32_t recounter;
 	for(;;){
 		if (xQueueReceive(sampleQueue, &recounter, portMAX_DELAY) == pdPASS){
-			printf("%d\r\n", (int)recounter);
+			safe_printf("%d\r\n", (int)recounter);
 
 		}
 
 	}
+}
+
+void BreatheTask(void* argument){
+	HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);
+	int duty = 0, dutyROC = 10;
+
+	for (;;){
+		duty += dutyROC;
+		if (duty >= 999){
+			duty = 999;
+			dutyROC = -10;
+		}
+		else if (duty <= 0){
+			duty = 0;
+			dutyROC = 10;
+		}
+		__HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, duty);
+		vTaskDelay(pdMS_TO_TICKS(15));
+	}
+
 }
 
 /* USER CODE END 4 */
