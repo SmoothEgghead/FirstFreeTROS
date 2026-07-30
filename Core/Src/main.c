@@ -51,6 +51,8 @@
 ADC_HandleTypeDef hadc1;
 DMA_HandleTypeDef hdma_adc1;
 
+IWDG_HandleTypeDef hiwdg;
+
 TIM_HandleTypeDef htim2;
 
 UART_HandleTypeDef huart2;
@@ -63,8 +65,15 @@ const osThreadAttr_t defaultTask_attributes = {
   .priority = (osPriority_t) osPriorityNormal,
 };
 /* USER CODE BEGIN PV */
+typedef enum {
+	TASK_PRODUCER,
+	TASK_CONSUMER,
+	TASK_BREATHE,
+	NUM_TASKS
+};
 SemaphoreHandle_t adcSem;
 uint32_t adcBuf[1];
+volatile uint8_t taskChecker[NUM_TASKS];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -74,12 +83,14 @@ static void MX_DMA_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_TIM2_Init(void);
+static void MX_IWDG_Init(void);
 void StartDefaultTask(void *argument);
 
 /* USER CODE BEGIN PFP */
 void ProducerTask(void *argument);
 void ConsumerTask(void *argument);
 void BreatheTask(void *argument);
+void SupervisorTask(void *argument);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -120,8 +131,10 @@ int main(void)
   MX_USART2_UART_Init();
   MX_ADC1_Init();
   MX_TIM2_Init();
+  MX_IWDG_Init();
   /* USER CODE BEGIN 2 */
   setvbuf(stdout, NULL, _IONBF, 0);
+  __HAL_DBGMCU_FREEZE_IWDG();
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -173,10 +186,18 @@ int main(void)
 		  NULL,
 		  2,
 		  NULL);
+  xTaskCreate(SupervisorTask,
+		  "Supervise",
+		  256,
+		  NULL,
+		  3,
+		  NULL);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
   /* add events, ... */
+
+  safe_printf("Chip Reset\r\n");
   /* USER CODE END RTOS_EVENTS */
 
   /* Start scheduler */
@@ -215,9 +236,10 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI|RCC_OSCILLATORTYPE_LSI;
   RCC_OscInitStruct.HSIState = RCC_HSI_ON;
   RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.LSIState = RCC_LSI_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
   RCC_OscInitStruct.PLL.PLLM = 1;
@@ -309,6 +331,35 @@ static void MX_ADC1_Init(void)
   /* USER CODE BEGIN ADC1_Init 2 */
 
   /* USER CODE END ADC1_Init 2 */
+
+}
+
+/**
+  * @brief IWDG Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_IWDG_Init(void)
+{
+
+  /* USER CODE BEGIN IWDG_Init 0 */
+
+  /* USER CODE END IWDG_Init 0 */
+
+  /* USER CODE BEGIN IWDG_Init 1 */
+
+  /* USER CODE END IWDG_Init 1 */
+  hiwdg.Instance = IWDG;
+  hiwdg.Init.Prescaler = IWDG_PRESCALER_32;
+  hiwdg.Init.Window = 4095;
+  hiwdg.Init.Reload = 4095;
+  if (HAL_IWDG_Init(&hiwdg) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN IWDG_Init 2 */
+
+  /* USER CODE END IWDG_Init 2 */
 
 }
 
@@ -452,7 +503,7 @@ void ProducerTask(void *argument){
 			xQueueSend(sampleQueue, &temp, 0);
 		}
 
-		//HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
+		taskChecker[TASK_PRODUCER] = 1;
 		vTaskDelay(pdMS_TO_TICKS(500));
 	}
 }
@@ -467,9 +518,8 @@ void ConsumerTask(void *argument){
 	for(;;){
 		if (xQueueReceive(sampleQueue, &recounter, portMAX_DELAY) == pdPASS){
 			safe_printf("%d\r\n", (int)recounter);
-
 		}
-
+		taskChecker[TASK_CONSUMER] = 1;
 	}
 }
 
@@ -488,10 +538,28 @@ void BreatheTask(void* argument){
 			dutyROC = 10;
 		}
 		__HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, duty);
+		taskChecker[TASK_BREATHE] = 1;
 		vTaskDelay(pdMS_TO_TICKS(15));
 	}
-
 }
+
+
+void SupervisorTask(void *argument){
+	for (;;){
+		uint8_t taskCheck = 1;
+		for (int i=0;i<NUM_TASKS;i++){
+			taskCheck &= taskChecker[i];
+		}
+		if (taskCheck){
+			HAL_IWDG_Refresh(&hiwdg);
+			for (int i=0;i<NUM_TASKS;i++){
+				taskChecker[i] = 0;
+			}
+		}
+		vTaskDelay(pdMS_TO_TICKS(1000));
+	}
+}
+
 
 /* USER CODE END 4 */
 
