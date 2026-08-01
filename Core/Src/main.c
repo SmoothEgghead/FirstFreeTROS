@@ -29,6 +29,7 @@
 #include "timers.h"     // software timers
 #include <stdio.h>
 #include "print.h"
+#include "power.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -53,6 +54,8 @@ DMA_HandleTypeDef hdma_adc1;
 
 IWDG_HandleTypeDef hiwdg;
 
+RTC_HandleTypeDef hrtc;
+
 TIM_HandleTypeDef htim2;
 
 UART_HandleTypeDef huart2;
@@ -70,10 +73,14 @@ typedef enum {
 	TASK_CONSUMER,
 	TASK_BREATHE,
 	NUM_TASKS
-};
+} task_tracker;
 SemaphoreHandle_t adcSem;
+QueueHandle_t sampleQueue;
+QueueHandle_t canBreathe;
 uint32_t adcBuf[1];
 volatile uint8_t taskChecker[NUM_TASKS];
+extern volatile uint32_t idleCount;
+TaskHandle_t supervisorHandle = NULL;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -84,6 +91,7 @@ static void MX_USART2_UART_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_TIM2_Init(void);
 static void MX_IWDG_Init(void);
+static void MX_RTC_Init(void);
 void StartDefaultTask(void *argument);
 
 /* USER CODE BEGIN PFP */
@@ -95,7 +103,6 @@ void SupervisorTask(void *argument);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-QueueHandle_t sampleQueue;
 /* USER CODE END 0 */
 
 /**
@@ -132,9 +139,12 @@ int main(void)
   MX_ADC1_Init();
   MX_TIM2_Init();
   MX_IWDG_Init();
+  MX_RTC_Init();
   /* USER CODE BEGIN 2 */
   setvbuf(stdout, NULL, _IONBF, 0);
   __HAL_DBGMCU_FREEZE_IWDG();
+  HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED);
+
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -147,7 +157,6 @@ int main(void)
   /* USER CODE BEGIN RTOS_SEMAPHORES */
   /* add semaphores, ... */
   adcSem = xSemaphoreCreateBinary();
-
   /* USER CODE END RTOS_SEMAPHORES */
 
   /* USER CODE BEGIN RTOS_TIMERS */
@@ -157,6 +166,8 @@ int main(void)
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
   sampleQueue = xQueueCreate(10, sizeof(uint32_t));
+  if (sampleQueue == NULL) { }
+  canBreathe = xQueueCreate(1, sizeof(uint32_t));
   if (sampleQueue == NULL) { }
   /* USER CODE END RTOS_QUEUES */
 
@@ -177,7 +188,7 @@ int main(void)
 		  "Consume",
 		  256,
 		  NULL,
-		  1,
+		  3,
 		  NULL);
 
   xTaskCreate(BreatheTask,
@@ -190,8 +201,8 @@ int main(void)
 		  "Supervise",
 		  256,
 		  NULL,
-		  3,
-		  NULL);
+		  5,
+		  &supervisorHandle);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -350,7 +361,7 @@ static void MX_IWDG_Init(void)
 
   /* USER CODE END IWDG_Init 1 */
   hiwdg.Instance = IWDG;
-  hiwdg.Init.Prescaler = IWDG_PRESCALER_32;
+  hiwdg.Init.Prescaler = IWDG_PRESCALER_256;
   hiwdg.Init.Window = 4095;
   hiwdg.Init.Reload = 4095;
   if (HAL_IWDG_Init(&hiwdg) != HAL_OK)
@@ -360,6 +371,70 @@ static void MX_IWDG_Init(void)
   /* USER CODE BEGIN IWDG_Init 2 */
 
   /* USER CODE END IWDG_Init 2 */
+
+}
+
+/**
+  * @brief RTC Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_RTC_Init(void)
+{
+
+  /* USER CODE BEGIN RTC_Init 0 */
+
+  /* USER CODE END RTC_Init 0 */
+
+  RTC_TimeTypeDef sTime = {0};
+  RTC_DateTypeDef sDate = {0};
+
+  /* USER CODE BEGIN RTC_Init 1 */
+
+  /* USER CODE END RTC_Init 1 */
+
+  /** Initialize RTC Only
+  */
+  hrtc.Instance = RTC;
+  hrtc.Init.HourFormat = RTC_HOURFORMAT_24;
+  hrtc.Init.AsynchPrediv = 127;
+  hrtc.Init.SynchPrediv = 255;
+  hrtc.Init.OutPut = RTC_OUTPUT_DISABLE;
+  hrtc.Init.OutPutRemap = RTC_OUTPUT_REMAP_NONE;
+  hrtc.Init.OutPutPolarity = RTC_OUTPUT_POLARITY_HIGH;
+  hrtc.Init.OutPutType = RTC_OUTPUT_TYPE_OPENDRAIN;
+  if (HAL_RTC_Init(&hrtc) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /* USER CODE BEGIN Check_RTC_BKUP */
+
+  /* USER CODE END Check_RTC_BKUP */
+
+  /** Initialize RTC and set the Time and Date
+  */
+  sTime.Hours = 0x0;
+  sTime.Minutes = 0x0;
+  sTime.Seconds = 0x0;
+  sTime.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
+  sTime.StoreOperation = RTC_STOREOPERATION_RESET;
+  if (HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BCD) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sDate.WeekDay = RTC_WEEKDAY_MONDAY;
+  sDate.Month = RTC_MONTH_JANUARY;
+  sDate.Date = 0x1;
+  sDate.Year = 0x0;
+
+  if (HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BCD) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN RTC_Init 2 */
+
+  /* USER CODE END RTC_Init 2 */
 
 }
 
@@ -494,6 +569,7 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc){
 }
 
 void ProducerTask(void *argument){
+	uint8_t dummy = 0;
 	for(;;) {
 		HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adcBuf, 1);
 
@@ -501,10 +577,19 @@ void ProducerTask(void *argument){
 		if (xSemaphoreTake(adcSem, pdMS_TO_TICKS(100))==pdTRUE){
 			int32_t temp = __LL_ADC_CALC_TEMPERATURE(3300, adcBuf[0], LL_ADC_RESOLUTION_12B);
 			xQueueSend(sampleQueue, &temp, 0);
+			xQueueSend(canBreathe, &dummy, 0);
 		}
 
 		taskChecker[TASK_PRODUCER] = 1;
+		xTaskNotifyGive(supervisorHandle);
 		vTaskDelay(pdMS_TO_TICKS(500));
+
+		HAL_ADC_Stop_DMA(&hadc1);
+		power_sleep_seconds(10);
+		HAL_ADC_DeInit(&hadc1);
+		MX_ADC1_Init();
+		HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED);
+		HAL_Delay(1);
 	}
 }
 
@@ -517,27 +602,38 @@ void ConsumerTask(void *argument){
 	int32_t recounter;
 	for(;;){
 		if (xQueueReceive(sampleQueue, &recounter, portMAX_DELAY) == pdPASS){
-			safe_printf("%d\r\n", (int)recounter);
+			safe_printf("%d, %d\r\n", (int)recounter, idleCount);
 		}
 		taskChecker[TASK_CONSUMER] = 1;
 	}
 }
 
 void BreatheTask(void* argument){
+	int flasher = 0;
 	HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);
-	int duty = 0, dutyROC = 10;
-
+	int duty = 0, dutyROC = 100;
+	uint8_t dummy;
 	for (;;){
 		duty += dutyROC;
 		if (duty >= 999){
 			duty = 999;
-			dutyROC = -10;
+			dutyROC = -100;
 		}
 		else if (duty <= 0){
 			duty = 0;
-			dutyROC = 10;
+			dutyROC = 100;
 		}
-		__HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, duty);
+		if (xQueueReceive(canBreathe, &dummy, 0) == pdPASS){
+			flasher = 50;
+		}
+		else{
+			__HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, 0);
+		}
+		if (flasher){
+			__HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, duty);
+			flasher--;
+		}
+
 		taskChecker[TASK_BREATHE] = 1;
 		vTaskDelay(pdMS_TO_TICKS(15));
 	}
@@ -556,7 +652,7 @@ void SupervisorTask(void *argument){
 				taskChecker[i] = 0;
 			}
 		}
-		vTaskDelay(pdMS_TO_TICKS(1000));
+		ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 	}
 }
 
